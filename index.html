@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Socratic Minds - Offline Math Bot</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700;800&family=Roboto+Mono:wght@400&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        #chat-window {
+            scroll-behavior: smooth;
+        }
+        .message {
+            animation: pop-in 0.3s ease-out;
+        }
+        @keyframes pop-in {
+            0% { transform: scale(0.9); opacity: 0; }
+            100% { transform: scale(1); opacity: 1; }
+        }
+        .control-btn {
+            transition: transform 0.2s, background-color 0.2s;
+        }
+        .control-btn:hover {
+            transform: scale(1.1);
+        }
+        .control-btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+        .modal {
+            transition: opacity 0.3s;
+        }
+        .modal.hidden {
+            opacity: 0;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body class="bg-gray-900 flex items-center justify-center h-screen">
+
+    <div class="w-full max-w-lg h-[90vh] flex flex-col bg-gray-800 rounded-2xl shadow-2xl border border-gray-700">
+        <!-- Header -->
+        <header class="bg-gray-900/50 backdrop-blur-sm p-4 rounded-t-2xl border-b border-gray-700 flex items-center gap-4">
+            <div class="text-4xl">🤖</div>
+            <div>
+                <h1 class="text-xl font-bold text-white">Socratic Minds Math Bot</h1>
+                <p class="text-sm text-pink-400">Online</p>
+            </div>
+        </header>
+
+        <!-- Chat Window -->
+        <div id="chat-window" class="flex-grow p-6 overflow-y-auto">
+            <!-- Messages will appear here -->
+        </div>
+
+        <!-- Input Area -->
+        <footer class="p-4 border-t border-gray-700">
+            <div class="flex gap-2">
+                <button id="camera-btn" class="control-btn bg-gray-600 hover:bg-gray-700 text-white font-bold p-3 rounded-lg text-xl">📷</button>
+                <button id="upload-btn" class="control-btn bg-gray-600 hover:bg-gray-700 text-white font-bold p-3 rounded-lg text-xl">🖼️</button>
+                <input type="text" id="user-input" placeholder="e.g., what is 5 + 3?" class="flex-grow bg-gray-900 text-white p-3 rounded-lg focus:outline-none focus:ring-2 focus:ring-pink-500">
+                <button id="hint-btn" class="control-btn bg-yellow-500 hover:bg-yellow-600 text-white font-bold p-3 rounded-lg text-xl" disabled>💡</button>
+                <button id="send-btn" class="control-btn bg-pink-600 hover:bg-pink-700 text-white font-bold py-3 px-5 rounded-lg">Send</button>
+            </div>
+        </footer>
+    </div>
+    
+    <!-- Hidden file input -->
+    <input type="file" id="file-input" class="hidden" accept="image/*">
+
+    <!-- Webcam Modal -->
+    <div id="webcam-modal" class="modal hidden fixed inset-0 bg-black bg-opacity-75 flex flex-col items-center justify-center z-50 p-4">
+        <video id="webcam-video" class="rounded-lg w-full max-w-md" autoplay playsinline></video>
+        <div class="flex gap-4 mt-4">
+            <button id="snap-btn" class="bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-6 rounded-lg">Snap Photo</button>
+            <button id="cancel-webcam-btn" class="bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-6 rounded-lg">Cancel</button>
+        </div>
+    </div>
+
+
+    <script>
+        document.addEventListener('DOMContentLoaded', () => {
+            const chatWindow = document.getElementById('chat-window');
+            const userInput = document.getElementById('user-input');
+            const sendBtn = document.getElementById('send-btn');
+            const hintBtn = document.getElementById('hint-btn');
+            const uploadBtn = document.getElementById('upload-btn');
+            const cameraBtn = document.getElementById('camera-btn');
+            const fileInput = document.getElementById('file-input');
+            const webcamModal = document.getElementById('webcam-modal');
+            const webcamVideo = document.getElementById('webcam-video');
+            const snapBtn = document.getElementById('snap-btn');
+            const cancelWebcamBtn = document.getElementById('cancel-webcam-btn');
+
+            let isWaitingForAnswer = false;
+            let currentDialog = {};
+            let webcamStream = null;
+
+            const knowledgeBase = {
+                greeting: {
+                    keywords: ["hello", "hi", "hey"],
+                    responses: ["Hello! I'm the Socratic Minds bot. Ask me how to perform any math operation!", "Hi there! I can help explain addition, subtraction, fractions, and more. What would you like to learn?"]
+                },
+                add_simple: {
+                    keywords: ["add", "+", "plus"],
+                     socratic: true,
+                     getDialog: (n1, n2) => ({
+                        steps: [
+                            `Let's solve ${n1} + ${n2}! Imagine you have ${n1} cookies.`,
+                            `Now, what if I give you ${n2} more cookies?`,
+                            `How many cookies would you have all together? You can do it!`
+                        ],
+                        correctAnswer: (n1 + n2).toString(),
+                        clue: "Try counting all the cookies together!"
+                     })
+                },
+                subtract_simple: {
+                    keywords: ["subtract", "-", "minus"],
+                     socratic: true,
+                    getDialog: (n1, n2) => ({
+                        steps: [
+                            `Let's figure out ${n1} - ${n2}! Picture ${n1} shiny coins in your hand.`,
+                            `Now, what if you give ${n2} of those coins to a friend?`,
+                            `How many coins are left in your hand?`
+                        ],
+                        correctAnswer: (n1 - n2).toString(),
+                        clue: "Think about taking some of the coins away from the first group."
+                    })
+                },
+                default: {
+                    responses: ["I'm a math bot who loves fractions! Try asking me a question about adding or simplifying them."]
+                }
+            };
+
+            function addMessage(sender, content, type = 'text') {
+                const messageEl = document.createElement('div');
+                messageEl.className = `message mb-4 flex ${sender === 'bot' ? '' : 'justify-end'}`;
+                const bubbleClass = sender === 'bot' ? 'bg-pink-600 text-white' : 'bg-gray-600 text-white';
+                
+                let contentHTML;
+                if (type === 'image') {
+                    contentHTML = `<img src="${content}" class="rounded-lg max-w-xs" alt="User upload">`;
+                } else {
+                    contentHTML = content;
+                }
+
+                messageEl.innerHTML = `<div class="max-w-xs md:max-w-md"><div class="${bubbleClass} p-3 rounded-2xl">${contentHTML}</div></div>`;
+                chatWindow.appendChild(messageEl);
+                chatWindow.scrollTop = chatWindow.scrollHeight;
+            }
+
+            function getDialogForMessage(userMessage) {
+                userMessage = userMessage.toLowerCase().replace('what is', '').replace('how to', '').trim();
+                const mathRegex = /(\d+)\s*([+\-*/x])\s*(\d+)/;
+                const match = userMessage.match(mathRegex);
+
+                if (match) {
+                    const operator = match[2];
+                    if (operator === '+' || operator === 'plus') return knowledgeBase.add_simple;
+                    if (operator === '-' || operator === 'minus') return knowledgeBase.subtract_simple;
+                }
+
+                for (const key in knowledgeBase) {
+                    if (knowledgeBase[key].keywords) {
+                        for (const keyword of knowledgeBase[key].keywords) {
+                            if (userMessage.includes(keyword)) {
+                                return knowledgeBase[key];
+                            }
+                        }
+                    }
+                }
+                return knowledgeBase.default;
+            }
+
+            async function handleSocraticResponse(dialog) {
+                currentDialog = dialog;
+                for (let i = 0; i < dialog.steps.length; i++) {
+                    await new Promise(resolve => setTimeout(resolve, 1500));
+                    addMessage('bot', dialog.steps[i]);
+                }
+                isWaitingForAnswer = true;
+                hintBtn.disabled = false;
+            }
+
+            function handleUserMessage() {
+                const message = userInput.value.trim();
+                if (!message) return;
+
+                addMessage('user', message);
+                userInput.value = '';
+
+                if (isWaitingForAnswer) {
+                    if (message.includes(currentDialog.correctAnswer)) {
+                        setTimeout(() => {
+                            addMessage('bot', "Very good! You did a great job.");
+                            isWaitingForAnswer = false;
+                            currentDialog = {};
+                            hintBtn.disabled = true;
+                            setTimeout(() => {
+                                addMessage('bot', "What would you like to learn next?");
+                            }, 1000);
+                        }, 600);
+                    } else {
+                        setTimeout(() => {
+                            addMessage('bot', `Not quite! Here's a clue: ${currentDialog.clue}`);
+                        }, 600);
+                    }
+                    return;
+                }
+
+                const responseObject = getDialogForMessage(message);
+                
+                if (responseObject && responseObject.socratic) {
+                    let dialog;
+                    if (typeof responseObject.getDialog === 'function') {
+                        const match = message.toLowerCase().replace('what is', '').trim().match(/(\d+)\s*([+\-*/x])\s*(\d+)/);
+                        const num1 = parseInt(match[1]);
+                        const num2 = parseInt(match[3]);
+                        dialog = responseObject.getDialog(num1, num2);
+                    } else {
+                        dialog = responseObject.dialog;
+                    }
+                    handleSocraticResponse(dialog);
+                } else if (responseObject && responseObject.responses) { 
+                    setTimeout(() => {
+                        const randomResponse = responseObject.responses[Math.floor(Math.random() * responseObject.responses.length)];
+                        addMessage('bot', randomResponse);
+                    }, 600);
+                }
+            }
+            
+            function handleImageUpload(event) {
+                const file = event.target.files[0];
+                if (!file) return;
+
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    addMessage('user', e.target.result, 'image');
+                    setTimeout(() => {
+                        addMessage('bot', "That's a great picture! I'm still learning to read images. Could you type out the problem for me?");
+                    }, 1000);
+                };
+                reader.readAsDataURL(file);
+                event.target.value = '';
+            }
+
+            async function startWebcam() {
+                try {
+                    webcamStream = await navigator.mediaDevices.getUserMedia({ video: true });
+                    webcamVideo.srcObject = webcamStream;
+                    webcamModal.classList.remove('hidden');
+                } catch (err) {
+                    console.error("Error accessing webcam:", err);
+                    addMessage('bot', "Oops! I couldn't access your camera. Please make sure you've given permission in your browser settings.");
+                }
+            }
+
+            function stopWebcam() {
+                if (webcamStream) {
+                    webcamStream.getTracks().forEach(track => track.stop());
+                }
+                webcamModal.classList.add('hidden');
+            }
+
+            function snapPhoto() {
+                const canvas = document.createElement('canvas');
+                canvas.width = webcamVideo.videoWidth;
+                canvas.height = webcamVideo.videoHeight;
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(webcamVideo, 0, 0, canvas.width, canvas.height);
+                const dataUrl = canvas.toDataURL('image/jpeg');
+                
+                stopWebcam();
+                addMessage('user', dataUrl, 'image');
+                setTimeout(() => {
+                    addMessage('bot', "Great photo! I'm still learning to read images, but could you type out the problem for me?");
+                }, 1000);
+            }
+
+            sendBtn.addEventListener('click', handleUserMessage);
+            userInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') handleUserMessage();
+            });
+            
+            hintBtn.addEventListener('click', () => {
+                if(isWaitingForAnswer && currentDialog.clue) {
+                    addMessage('bot', `Here's a hint: ${currentDialog.clue}`);
+                }
+            });
+
+            uploadBtn.addEventListener('click', () => fileInput.click());
+            cameraBtn.addEventListener('click', startWebcam);
+            fileInput.addEventListener('change', handleImageUpload);
+            snapBtn.addEventListener('click', snapPhoto);
+            cancelWebcamBtn.addEventListener('click', stopWebcam);
+
+            // Initial greeting
+            setTimeout(() => {
+                addMessage('bot', "Hello! I'm the Socratic Minds bot. Ask me how to add, subtract, multiply, or work with fractions!");
+            }, 500);
+        });
+    </script>
+</body>
+</html>
